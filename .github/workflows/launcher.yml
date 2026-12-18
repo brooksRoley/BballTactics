@@ -2,12 +2,24 @@ name: Launcher CI
 
 # The launcher installs the game, so a change to either can break the other:
 # run on launcher changes and on the game sources the payload is built from.
+#
+# Pushes and pull requests run on Linux. GitHub often has no macOS arm64 runner
+# free and fails the job after 15 minutes without starting it. The same steps
+# run on a Mac once a week, and on demand for any branch, which is worth doing
+# for changes to windows, the app lifecycle or Electron itself:
+#   gh workflow run launcher.yml --ref <branch>
 on:
   push:
     branches: [main]
     paths: ['launcher/**', 'client/**', 'public/**', 'index.html', 'vite.config.js', 'package-lock.json', '.github/workflows/launcher.yml']
   pull_request:
     paths: ['launcher/**', 'client/**', 'public/**', 'index.html', 'vite.config.js', 'package-lock.json', '.github/workflows/launcher.yml']
+  schedule:
+    - cron: '17 9 * * 1'   # Mondays, on main
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 defaults:
   run:
@@ -15,7 +27,9 @@ defaults:
 
 jobs:
   check:
-    runs-on: macos-latest
+    name: check (${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'macOS' || 'Linux' }})
+    runs-on: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'macos-latest' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,9 +48,22 @@ jobs:
       - run: npm test
       - run: npm run stage-game
       - run: npm run build
+      # Ubuntu 24.04 blocks unprivileged user namespaces, so Chromium needs its
+      # setuid helper. Set it up rather than pass --no-sandbox: the launcher's
+      # windows are meant to be sandboxed, and the smoke run should be too.
+      - name: Enable Electron's sandbox on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       # In a fresh profile: check the launcher window, install Hardwood with
       # every file verified, play it, check the engine runs. Exits 0 or 1.
-      - run: mkdir -p smoke-shots && LAUNCHER_SMOKE_SHOTS=$PWD/smoke-shots npm run smoke
+      # Linux runners have no display, so it gets a virtual one there.
+      - name: Smoke test
+        run: |
+          mkdir -p smoke-shots
+          export LAUNCHER_SMOKE_SHOTS=$PWD/smoke-shots
+          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} npm run smoke
       - uses: actions/upload-artifact@v4
         if: always()
         with:

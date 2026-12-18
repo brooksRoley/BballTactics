@@ -36,6 +36,7 @@ const UNHASHED_MATCH = {
   queue: 'input: commands waiting for their tick; the log carries them',
   log: 'input: the command log itself',
   checkpoints: 'output: hashes taken along the way',
+  buffer: 'gap: a press held for at most 6 ticks; the log carries the press itself',
   events: 'output: feed for the UI, drained by the client',
   time: 'derived: tick * TICK',
   acc: 'frame accumulator in step(); runTicks() and replay() bypass it',

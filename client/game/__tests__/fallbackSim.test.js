@@ -61,7 +61,7 @@ test('state matches the engine shape CourtCanvas consumes', () => {
   const state = sim.step(1 / 30);
   assert.deepEqual(
     Object.keys(state).sort(),
-    ['awayScore', 'ball', 'bots', 'homeScore', 'players'],
+    ['awayScore', 'ball', 'bots', 'homeScore', 'lastScorerId', 'players'],
   );
   for (const p of [...state.players, ...state.bots]) {
     assert.equal(typeof p.id, 'number');
@@ -71,6 +71,34 @@ test('state matches the engine shape CourtCanvas consumes', () => {
   }
   for (const key of ['x', 'y', 'z', 'possessorId', 'isPossessed']) {
     assert.ok(key in state.ball, `ball missing ${key}`);
+  }
+});
+
+test('every basket names its shooter, and the points add up to both scores', () => {
+  const names = new Map([...HOME, ...GHOSTS].map((u) => [u.name, 0]));
+  for (let seed = 1; seed <= 20; seed++) {
+    const sim = createFallbackSim({ homeUnits: HOME, awayUnits: GHOSTS, seed });
+    const points = new Map(names);
+    let prev = sim.getState();
+    let shooter = -1; // the last player seen holding the ball
+    assert.equal(prev.lastScorerId, -1, 'nobody has scored at the tip');
+    for (let i = 0; i < 60 * 30; i++) {
+      if (prev.ball.possessorId >= 0) shooter = prev.ball.possessorId;
+      const next = sim.step(1 / 60);
+      for (const [team, key] of [['players', 'homeScore'], ['bots', 'awayScore']]) {
+        const pts = next[key] - prev[key];
+        if (!pts) continue;
+        assert.equal(next.lastScorerId, shooter, `seed ${seed}: the shooter gets the basket`);
+        const scorer = next[team].find((p) => p.id === next.lastScorerId);
+        assert.ok(scorer, `seed ${seed}: scorer ${next.lastScorerId} is not on the team that scored`);
+        points.set(scorer.name, points.get(scorer.name) + pts);
+      }
+      prev = next;
+    }
+    const total = (units) => units.reduce((sum, u) => sum + points.get(u.name), 0);
+    assert.ok(prev.homeScore > 0 && prev.awayScore > 0);
+    assert.equal(total(HOME), prev.homeScore);
+    assert.equal(total(GHOSTS), prev.awayScore);
   }
 });
 

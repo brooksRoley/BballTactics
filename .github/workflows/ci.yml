@@ -43,7 +43,8 @@ jobs:
     # skip_e2e: true): it already passed on the PR, and a slow runner shouldn't
     # hold a release. On pull_request and push, inputs is empty, so !null is true.
     if: ${{ !inputs.skip_e2e }}
-    runs-on: ubuntu-latest
+    # Pinned: Playwright 1.55 cannot install Chromium on ubuntu-latest (26.04).
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

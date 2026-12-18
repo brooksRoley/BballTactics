@@ -37,11 +37,19 @@ export const TICK = 1 / 60;
  * refuse a log from another version, and the golden replays in
  * client/moba/__tests__/goldens/ must be regenerated (see its README).
  */
-export const RULES_VERSION = 1;
+export const RULES_VERSION = 2; // 2: early presses are held (INPUT_BUFFER_TICKS)
 /** A state hash is recorded every this many ticks (once a second). */
 export const CHECKPOINT_TICKS = 60;
 const HASH_SCALE = 1000; // positions and clocks are hashed to 1/1000
 const MAX_TICKS = 60 * 60 * 30; // a replay that runs past 30 minutes is broken
+
+/**
+ * A press that comes up to this many ticks (100 ms) too early is held and
+ * plays on the first tick it can: a shot, a step-back or a pass asked for
+ * while the ball is on its way to you, an ability about to come off cooldown.
+ * Only the latest press is held. Your player only; the AI never mistimes.
+ */
+export const INPUT_BUFFER_TICKS = 6;
 
 export const SHOT_CLOCK = 14;
 const STAMINA_MAX = 100;
@@ -264,6 +272,7 @@ export function createMatch({ roster, humanId, seed = 1, quarterLength = 45, qua
     rng,
     spec: { seed, humanId, options: { quarterLength, quarters, tutorial: !!tutorial } },
     tick: 0,                 // ticks run so far; the next tick to run is m.tick
+    buffer: null,            // { cmd, toId?, until, reason }: a press held for a few ticks
     queue: [],               // { tick, playerId, command } waiting for their tick
     log: [],                 // every command accepted, in order
     checkpoints: [],         // stateHash() every CHECKPOINT_TICKS ticks
@@ -555,9 +564,35 @@ function deny(m, reason) {
   emit(m, { type: 'denied', text: reason });
 }
 
+// The ball is a moment away: in the air to the human, or loose on the floor.
+const incoming = (m) => (m.ball.state === 'pass' && m.ball.pass.toId === m.human.id) || m.ball.state === 'loose';
+
+function hold(m, cmd, extra = {}) {
+  m.buffer = { cmd, until: m.tick + INPUT_BUFFER_TICKS, ...extra };
+}
+
+/** Play the held press if it can go now; once its time is up, say why it never did. */
+function playHeld(m) {
+  const b = m.buffer;
+  if (!b) return;
+  const h = m.human;
+  if (m.phase !== 'live') { m.buffer = null; return; }
+  const a = b.cmd.type === 'cast' ? h.kit[b.cmd.slot] : null;
+  const ready = a ? h.cd[b.cmd.slot] <= 0 && (!a.needsBall || holder(m) === h) : holder(m) === h;
+  if (ready) {
+    m.buffer = null;
+    if (b.toId != null) pass(m, h, m.byId.get(b.toId));
+    else command(m, b.cmd);
+  } else if (m.tick >= b.until) {
+    m.buffer = null;
+    if (b.reason) deny(m, b.reason);
+  }
+}
+
 function command(m, cmd) {
   if (!cmd || m.phase !== 'live') return;
   const h = m.human;
+  if (cmd.type !== 'move') m.buffer = null; // the latest press wins
   const clampPt = (x, y) => ({ x: clamp(x, 12, COURT_W - 12), y: clamp(y, 12, COURT_H - 12) });
   switch (cmd.type) {
     case 'move':
@@ -567,7 +602,10 @@ function command(m, cmd) {
       h.target = null;
       break;
     case 'shoot':
-      if (holder(m) !== h) return deny(m, 'You need the ball to shoot');
+      if (holder(m) !== h) {
+        const reason = 'You need the ball to shoot';
+        return incoming(m) ? hold(m, cmd, { reason }) : deny(m, reason);
+      }
       shoot(m, h);
       break;
     case 'click': {
@@ -583,6 +621,10 @@ function command(m, cmd) {
           target.callAnswered = false;
           emit(m, { type: 'call', text: `You call for it from ${target.name}` });
         }
+      } else if (target && target.team === h.team && m.ball.state === 'pass' && m.ball.pass.toId === h.id && target.id !== m.ball.pass.fromId) {
+        // Touch pass: move it on the moment it arrives. Not back to the
+        // passer, whom you may still be clicking to call for it.
+        hold(m, cmd, { toId: target.id });
       } else if (carrier && carrier.team !== h.team && dist(carrier.pos, at) < 40) {
         trySteal(m, h, carrier);
       } else {
@@ -590,9 +632,18 @@ function command(m, cmd) {
       }
       break;
     }
-    case 'cast':
+    case 'cast': {
+      const a = h.kit[cmd.slot];
+      const cd = h.cd[cmd.slot];
+      const early = cd > 0 && cd <= INPUT_BUFFER_TICKS * TICK;
+      const noBall = a.needsBall && holder(m) !== h;
+      if (h.stamina >= a.cost && (early || cd <= 0) && (!noBall || incoming(m)) && (early || noBall)) {
+        hold(m, cmd, { reason: noBall ? `${a.name} needs the ball` : `${a.name} is on cooldown` });
+        break;
+      }
       cast(m, h, cmd.slot, { x: cmd.x, y: cmd.y });
       break;
+    }
     default:
       break;
   }
@@ -783,6 +834,7 @@ function step(m, dt) {
  */
 function tick(m, dt) {
   if (m.phase === 'final') return;
+  playHeld(m);
   applyQueued(m);
   advance(m, dt);
   m.tick += 1;

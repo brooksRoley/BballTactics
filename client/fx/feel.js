@@ -57,6 +57,16 @@ export const FEEL = {
     gameWinnerWindow: 1.5,    // s before the horn a go-ahead make still counts as the winner
   },
 
+  // ── Hit-stop (CourtCanvas) ─────────────────────────────────────
+  // On a make the sim holds for a beat while effects, shake and sound play
+  // on, so a basket lands like a hit instead of streaming past. Wall-clock
+  // only: the sim's ticks are untouched, so a fight's result never changes.
+  // The round clock stops with it, like a real stoppage.
+  hitStop: {
+    score: 0.07,              // s for a two
+    three: 0.11,              // s for a three
+  },
+
   // ── Acting-unit highlight pulse (CourtCanvas) ──────────────────
   pulse: {
     duration: 0.6,            // s
@@ -75,6 +85,30 @@ export const FEEL = {
     popTime: 0.22,            // s for the birth overshoot to settle
     homeColor: 0xef8a86,      // team tints (match CourtRenderer's light team colors)
     awayColor: 0x9ddcee,
+  },
+
+  // ── Rhythm (Full Court; RhythmFx + the ball trail) ─────────────
+  rhythm: {
+    ringRadius: 27,           // px, floor ring under your player
+    pulse: 2.5,               // px the ring breathes per level, on the beat
+    colors: [0xb9a48a, 0xf2a03d, 0xff5a36], // cold, warm, cooking
+    trail: [[255, 176, 64], [255, 138, 44], [255, 74, 48]], // your shot's trail, by level
+    trailWidth: [1, 1.4, 1.9],
+    wordLife: 1.15,           // s a painted word stays on the floor
+    maxWords: 3,
+    burstLife: 0.6,           // s of the level-up dots
+  },
+
+  // ── Big shots (Full Court; camera.js + CourtLight) ─────────────
+  // Yours while you're cooking, or anyone's that beats the buzzer clock.
+  bigShot: {
+    zoom: 1.28,               // how far the camera leans in
+    ease: 4.5,                // 1/s toward the shot
+    linger: 0.4,              // s it stays after the ball lands
+    hold: 0.16,               // s of hit-stop when yours goes in
+    dots: 0.5,                // opacity of the printed edge
+    split: 7,                 // px the colors part at the hit
+    splitLife: 0.32,          // s for them to close
   },
 
   // ── Particles (both components) ────────────────────────────────
@@ -186,6 +220,13 @@ export class Spring {
     this.target = v;
     this.velocity = 0;
   }
+}
+
+// ── Hit-stop ─────────────────────────────────────────────────────
+// Seconds to hold the sim for a game-feel event (0 for anything but a make).
+export function hitStopFor(event, cfg = FEEL.hitStop) {
+  if (!event || event.type !== 'make') return 0;
+  return event.points >= 3 ? cfg.three : cfg.score;
 }
 
 // ── Screen shake (trauma model: intensity decays, offset is noise) ─

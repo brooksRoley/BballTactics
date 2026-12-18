@@ -42,8 +42,9 @@ import { createFallbackSim } from '../game/fallbackSim.js';
 import { createFixedStepper, interpolateState, SNAP_DIST } from '../game/interpolate.js';
 import { detectEvents, isGameWinner, rimFor } from '../game/events.js';
 import { sfx } from '../audio/sfx.js';
-import { FEEL } from '../fx/feel.js';
-import { ROUND_SECONDS, OT_SECONDS, SIM_SPEED } from '../game/roundClock.js';
+import { FEEL, hitStopFor } from '../fx/feel.js';
+import { ROUND_SECONDS, SIM_SPEED } from '../game/roundClock.js';
+import { createReferee, verdict, SUBSTEP } from '../game/roundRef.js';
 import { coverageCall } from '../game/coveragePreview.js';
 
 export default {
@@ -58,7 +59,12 @@ export default {
     // The coverage called on the scouting report (schemes.json id). Its effect
     // on the sim is already in awayMultiplier; here it is only displayed.
     coverage: { type: String, default: 'drop' },
-    roundStats: { type: Object, default: () => ({ playerScoring: [], events: [] }) }
+    // The fight's seed. The engine was seeded with it in syncEngineForRound;
+    // the JS backup ref uses it here.
+    seed: { type: Number, default: 1 },
+    roundStats: { type: Object, default: () => ({ playerScoring: [], events: [] }) },
+    // Shootaround replays skip the coverage panel and tip off at once
+    autoStart: { type: Boolean, default: false }
   },
   emits: ['sim-complete', 'fight-started'],
   setup(props, { emit }) {
@@ -77,6 +83,10 @@ export default {
     let simDone = false;
     let fallback = null; // pure-JS backup ref, built only when the engine is missing
     let stepper = null;  // fixed-timestep driver, built on "Start Fight"
+    // Ends the round on a sim tick, not the wall clock (client/game/roundRef.js)
+    const referee = createReferee();
+    let latestState = null;  // state after the last tick, parsed once per tick
+    let hitStopUntil = 0;    // performance.now() ms until which the sim holds
     let prevSimState = null; // last applied state, for game-feel event detection
     let lastMake = null;     // { team, tookLead, t } of the latest basket
     let fxTailRAF = null;    // renders the last effects out after the horn
@@ -108,12 +118,11 @@ export default {
 
     const COURT_W = 800;
     const COURT_H = 400;
-    // Round length lives in client/game/roundClock.js (shared with the
-    // balance sweep): ROUND_SECONDS on screen at SIM_SPEED. A tie at the horn
-    // goes to sudden-death overtime: next basket wins.
-    const SIM_DURATION = ROUND_SECONDS;
-    const OT_DURATION = OT_SECONDS;
-    const SIM_SUBSTEP = 1 / 60;
+    // Round length lives in client/game/roundClock.js and the horn in
+    // client/game/roundRef.js (both shared with the balance sweep):
+    // ROUND_SECONDS on screen at SIM_SPEED. A tie at the horn goes to
+    // sudden-death overtime: next basket wins.
+    const SIM_SUBSTEP = SUBSTEP;
     // Substeps per frame cap: the 50 ms dt clamp needs at most 8 (0.125 s of
     // sim); past that a stall's backlog is dropped, not replayed.
     const MAX_STEPS_PER_FRAME = 8;
@@ -207,27 +216,22 @@ export default {
 
       const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
       lastTime = timestamp;
-      timeLeft.value -= dt;
-
-      if (timeLeft.value <= 0) {
-        if (!overtime.value && homeScore.value === awayScore.value) {
-          overtime.value = true;
-          timeLeft.value = OT_DURATION;
-          statusText.value = 'Overtime — next basket wins!';
-        } else {
-          timeLeft.value = 0;
-          renderFrame();
-          finishSim();
-          return;
-        }
-      }
 
       // Fixed timestep: sim time only ever advances in exact SIM_SUBSTEP
       // slices (the frame just decides how many), so the same board plays
       // the same at 60 Hz and 120 Hz. Rendering blends the last two slices.
-      const { steps, alpha } = stepper.advance(dt * SIM_SPEED);
+      // During a hit-stop the sim (and the clock) hold while effects play on.
+      const simDt = timestamp < hitStopUntil ? 0 : dt * SIM_SPEED;
+      const { steps, alpha } = stepper.advance(simDt);
       if (steps && stepper.cur) applySimState(stepper.cur);
       const view = interpolateState(stepper.prev, stepper.cur, alpha, SNAP_DIST);
+
+      // The clock is read off the referee's tick count, never counted down.
+      if (referee.overtime && !overtime.value) {
+        overtime.value = true;
+        statusText.value = 'Overtime — next basket wins!';
+      }
+      timeLeft.value = referee.simSecondsLeft() / SIM_SPEED;
 
       // ── Cosmetic shot-clock bookkeeping ────────────────────────
       // Infer possession boundaries from the ball-carrier's TEAM. When the
@@ -251,8 +255,8 @@ export default {
 
       renderFrame(view);
 
-      // Sudden death: the first basket of overtime ends it
-      if (overtime.value && homeScore.value !== awayScore.value) {
+      // The referee called the horn (regulation, or the first basket of OT)
+      if (referee.final) {
         finishSim();
         return;
       }
@@ -261,17 +265,26 @@ export default {
 
     // Engine (WASM) or backup ref (pure JS over the real ghost board with the
     // round's tactics multipliers, see client/game/fallbackSim.js).
-    const readSimState = () => {
+    // Only a tick changes sim state, so the state read right after each tick
+    // (which the referee needs for the score) is reused until the next one.
+    const parseSimState = () => {
       const engine = getEngine();
       if (engine) {
         try { return JSON.parse(engine.GetGameStateJSON()); } catch (e) { return null; /* no state yet */ }
       }
       return fallback ? fallback.getState() : null;
     };
+    const readSimState = () => latestState ?? parseSimState();
+    // One sim tick, then the referee's call on it. Once the referee says
+    // final, further ticks are no-ops: the round ends on that exact tick,
+    // whatever the frame rate.
     const tickSim = (dt) => {
+      if (referee.final) return;
       const engine = getEngine();
       if (engine) engine.TickSimulation(dt);
       else if (fallback) fallback.step(dt);
+      latestState = parseSimState();
+      if (latestState) referee.afterTick(latestState.homeScore ?? 0, latestState.awayScore ?? 0);
     };
 
     // The engine and the JS backup ref emit the same state shape, so one
@@ -306,6 +319,8 @@ export default {
         }
         if (renderer) renderer.fx(e);
         sfx.forEvent(e);
+        const hold = hitStopFor(e);
+        if (hold > 0) hitStopUntil = Math.max(hitStopUntil, performance.now() + hold * 1000);
       }
     };
 
@@ -339,7 +354,7 @@ export default {
       sfx.play('horn');
       markGameWinner();
       fxTailRAF = requestAnimationFrame(() => runFxTail(performance.now() + 1500));
-      const outcome = homeScore.value > awayScore.value ? 'win' : 'loss';
+      const outcome = verdict(homeScore.value, awayScore.value);
       const ot = overtime.value ? ' in overtime' : '';
       statusText.value = outcome === 'win'
         ? `Final — You win${ot}!`
@@ -357,6 +372,10 @@ export default {
           homeScore: homeScore.value,
           awayScore: awayScore.value,
           overtime: overtime.value,
+          // Enough to re-run the fight: the seed it was played with and the
+          // tick the referee ended it on.
+          seed: props.seed,
+          ticks: referee.tick,
           playerScoring,
           events: eventLog,
         });
@@ -401,13 +420,13 @@ export default {
           awayUnits: props.opponentUnits,
           homeMultiplier: props.homeMultiplier,
           awayMultiplier: props.awayMultiplier,
-          seed: Date.now() >>> 0,
+          seed: props.seed,
         });
         applySimState(fallback.step(0));
         statusText.value = 'Backup ref — simplified sim';
       }
       lastTime = performance.now();
-      timeLeft.value = SIM_DURATION;
+      timeLeft.value = ROUND_SECONDS;
       flashT0 = performance.now();
 
       const updateScale = () => {
@@ -433,6 +452,7 @@ export default {
         // Show the coverage panel first; the sim loop starts on "Start Fight".
         renderFrame();
         prefightRAF = requestAnimationFrame(prefightLoop);
+        if (props.autoStart) startFight();
       } catch (e) {
         console.error('CourtRenderer failed to load', e);
       }
