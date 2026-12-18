@@ -100,7 +100,7 @@
           aria-hidden="true"
         >{{ Math.round(me.shot.chance * 100) }}%<small>{{ me.shot.points }}PT{{ me.shot.stepback ? ' · step-back' : '' }}</small></div>
 
-        <div class="fc-floaters" aria-hidden="true">
+        <div class="fc-floaters" :style="floaterStyle" aria-hidden="true">
           <span v-for="f in floaters" :key="f.k" class="fc-float" :class="f.kind" :style="{ left: f.left, top: f.top, '--shift': f.shift }">{{ f.text }}</span>
         </div>
 
@@ -188,7 +188,9 @@ import { sfx } from '../audio/sfx.js';
 import { buildKit, SIGNATURES, signatureStat, SLOTS } from '../moba/kits.js';
 import { createMatch, boxScore, COURT_W, COURT_H } from '../moba/match.js';
 import { startRhythm, onRhythmEvent, onTwos, RHYTHM } from '../moba/rhythm.js';
-import { hitStopFor } from '../fx/feel.js';
+import { FEEL, hitStopFor, prefersReducedMotion } from '../fx/feel.js';
+import { REST, easeCamera, inFrame, toStage, toCourt as throughCamera } from '../fx/camera.js';
+import { LIGHTS, liveSignature, phraseFor } from '../moba/signature.js';
 import { HINT_STEPS, startHints, advanceHints, hintsSeen, markHintsSeen, hintText, controlsLine, forTouch } from '../moba/onboarding.js';
 
 defineEmits(['exit']);
@@ -258,11 +260,23 @@ const shotDetail = computed(() => {
 
 // The shot tag rides just above your player, in court percentages so it
 // scales with the stage and stays readable at phone width.
-const tagStyle = computed(() => ({ left: `${(humanAt.value.x / COURT_W) * 100}%`, top: `${(humanAt.value.y / COURT_H) * 100}%` }));
+const tagStyle = computed(() => {
+  const at = toStage(camera.value, humanAt.value);
+  return { left: `${(at.x / COURT_W) * 100}%`, top: `${(at.y / COURT_H) * 100}%` };
+});
+// Callouts are placed on the court, so their layer moves with the camera.
+const floaterStyle = computed(() => {
+  const c = camera.value;
+  if (c.zoom === 1) return {};
+  const o = toStage(c, { x: 0, y: 0 });
+  return { transformOrigin: '0 0', transform: `translate(${(o.x / COURT_W) * 100}%, ${(o.y / COURT_H) * 100}%) scale(${c.zoom})` };
+});
 
 const rhythm = ref(startRhythm());
 let yourShot = false; // the ball was last in your hands: the trail runs hot
 let holdUntil = 0;    // ms: the match waits out a hit-stop
+const camera = ref({ ...REST });
+let bigShot = null;   // { rim, mine, until }: the shot the camera is following
 
 let match = null;
 let renderer = null;
@@ -352,13 +366,15 @@ async function tipOff() {
   rhythm.value = startRhythm();
   yourShot = false;
   holdUntil = 0;
+  bigShot = null;
+  camera.value = { ...REST };
   renderer.clearRhythm();
   sfx.music.stop();
   sfx.play('whistle');
   pixiEl.value && pixiEl.value.focus();
   touchAim = null;
   steering = null;
-  if (import.meta.env.DEV) window.__fullCourt = match; // dev only: screenshot and e2e scripts read state
+  if (import.meta.env.DEV) { window.__fullCourt = match; window.__fullCourtUi = { rhythm, camera }; } // dev only: screenshot and e2e scripts read state
   startLoop();
   sfx.court.start(); // after startLoop(), which stops any match already running
   sfx.court.setLevel(0);
@@ -383,9 +399,13 @@ function startLoop() {
     const holding = v.hud.human.hasBall && v.hud.phase === 'live';
     if (v.ball.isPossessed) yourShot = v.hud.human.hasBall;
     sfx.court.setCarrying(holding && !paused.value);
+    const signature = v.hud.phase === 'live' ? liveSignature([...v.players, ...v.bots]) : null;
+    sfx.court.setAura(signature && signature.id);
+    if (bigShot && now > bigShot.until) bigShot = null;
+    moveCamera(v, paused.value ? 0 : dt);
     if (you && you.anim && rhythm.value.level > 0 && you.anim.action !== 'dribble') you.anim.t = onTwos(you.anim.t);
     lastView = v;
-    renderer && renderer.render({ ...v, cursor: aimPoint(), rhythm: { ...rhythm.value, yourShot, beat: paused.value ? null : sfx.court.bounce() }, overlay: { ...v.overlay, passLanes: v.hud.passLanes || [] } });
+    renderer && renderer.render({ ...v, cursor: aimPoint(), camera: camera.value, stage: { signature, light: signature && LIGHTS[signature.id], big: !!bigShot }, rhythm: { ...rhythm.value, yourShot, beat: paused.value ? null : sfx.court.bounce() }, overlay: { ...v.overlay, passLanes: v.hud.passLanes || [] } });
     syncHud(v);
     for (const e of match.drainEvents()) onEvent(e);
     if (v.hud.phase === 'final') return finish();
@@ -449,8 +469,12 @@ function skipHints() {
   pixiEl.value && pixiEl.value.focus();
 }
 
-function float(at, text, kind) {
-  if (!at) return;
+// While the camera is in close, words go where you can read them.
+const onScreen = (p) => (camera.value.zoom === 1 ? p : inFrame(camera.value, p, 110, 50));
+
+function float(spot, text, kind) {
+  if (!spot) return;
+  const at = onScreen(spot);
   // Keep the label on the court: it slides from left-aligned at the left
   // edge to right-aligned at the right (translateX(-x%)). Stack it above any
   // live callout close by so two reasons never print on each other.
@@ -497,7 +521,7 @@ function onRhythm(e) {
   rhythm.value = state;
   if (!cue) return;
   if (cue.levelUp || cue.levelDown) sfx.court.setLevel(state.level);
-  const at = humanAt.value;
+  const at = onScreen(humanAt.value);
   const say = (text, level = state.level) => renderer && renderer.rhythmSay(text, at, level, cue.levelUp);
   if (cue.type === 'move' && cue.links > 1) say(`${cue.links} IN A ROW`, Math.max(1, state.level));
   if (cue.type === 'bank') {
@@ -514,10 +538,53 @@ function onRhythm(e) {
   }
 }
 
+// The camera leans in on a big shot and follows it to the rim. You can keep
+// moving: taps are mapped back through it (toCourt).
+function moveCamera(v, dt) {
+  if (!dt || (!bigShot && camera.value.zoom === 1)) return;
+  const cfg = FEEL.bigShot;
+  const target = bigShot
+    ? { x: (v.ball.x + 6 + bigShot.rim.x) / 2, y: (v.ball.y + 6 + bigShot.rim.y) / 2, zoom: cfg.zoom }
+    : REST;
+  camera.value = easeCamera(camera.value, target, dt, cfg.ease);
+}
+
+function onBigShot(e, wasCooking) {
+  const still = prefersReducedMotion();
+  if (e.type === 'shot') {
+    const mine = e.playerId === me.value.id;
+    const lastGasp = hud.value.clock <= 2;
+    if (still || !((mine && rhythm.value.level === 2) || lastGasp)) return;
+    const rim = { x: e.team === 'home' ? COURT_W - 20 : 20, y: COURT_H / 2 };
+    bigShot = { rim, mine, until: performance.now() + 2500 };
+  } else if (e.type === 'make' || e.type === 'miss') {
+    const mine = e.playerId === me.value.id;
+    if (e.type === 'make' && mine && wasCooking) {
+      holdUntil = Math.max(holdUntil, performance.now() + FEEL.bigShot.hold * 1000);
+      if (renderer) renderer.bigHit();
+    }
+    if (bigShot) bigShot.until = performance.now() + FEEL.bigShot.linger * 1000;
+  }
+}
+
+// Someone calls their signature: their own phrase, and its name on the floor.
+function onSignature(e) {
+  if (e.type !== 'cast' || e.slot !== 'R') return;
+  const who = roster.value.find((p) => p.id === e.playerId);
+  if (!who) return;
+  const phrase = phraseFor(who);
+  sfx.court.call(phrase, e.team === 'home');
+  const at = lastView && [...lastView.players, ...lastView.bots].find((p) => p.id === e.playerId);
+  if (at && renderer) renderer.floorWord(SIGNATURES[signatureStat(who)].name.toUpperCase(), onScreen(centerOf(at)), LIGHTS[phrase.id].color);
+}
+
 function onEvent(e) {
   if (renderer && (e.type === 'make' || e.type === 'miss' || e.type === 'steal')) renderer.fx(e);
   holdUntil = Math.max(holdUntil, performance.now() + hitStopFor(e) * 1000);
+  const wasCooking = rhythm.value.level === 2;
   onRhythm(e);
+  onBigShot(e, wasCooking);
+  onSignature(e);
   callout(e);
   if (e.type === 'shot' && e.playerId === me.value.id) hint({ type: 'shot' });
   if (e.type === 'cast' && e.playerId === me.value.id) hint({ type: 'cast', slot: e.slot });
@@ -538,7 +605,7 @@ function onEvent(e) {
 
 function toCourt(ev) {
   const r = pixiEl.value.getBoundingClientRect();
-  return { x: ((ev.clientX - r.left) / r.width) * COURT_W, y: ((ev.clientY - r.top) / r.height) * COURT_H };
+  return throughCamera(camera.value, { x: ((ev.clientX - r.left) / r.width) * COURT_W, y: ((ev.clientY - r.top) / r.height) * COURT_H });
 }
 
 function send(cmd) {

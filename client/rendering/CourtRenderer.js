@@ -26,6 +26,7 @@ import { CourtFx } from './CourtFx.js';
 import { PlayerFigure } from './PlayerFigure.js';
 import { CourtGuides } from './CourtGuides.js';
 import { RhythmFx } from './RhythmFx.js';
+import { CourtLight } from './CourtLight.js';
 
 const COURT_W = 800;
 const COURT_H = 400;
@@ -143,8 +144,11 @@ export class CourtRenderer {
     this.app.canvas.style.display = 'block';
     this.app.canvas.style.borderRadius = '6px';
 
+    // The camera holds the world; the screen shake moves the world inside it.
+    this.camera = new Container();
     this.world = new Container();
-    this.app.stage.addChild(this.world);
+    this.camera.addChild(this.world);
+    this.app.stage.addChild(this.camera);
 
     this._buildCourt();
 
@@ -346,8 +350,19 @@ export class CourtRenderer {
     if (burst) this._rhythm.burst(at, color);
   }
 
+  /** Paint a word on the floor in any color. */
+  floorWord(text, at, color) {
+    if (this._ready && !this._destroyed) this._rhythm.say(text, at, color);
+  }
+
+  /** A big shot landed: the colors split for a moment. */
+  bigHit() {
+    if (this._light) this._light.hit();
+  }
+
   clearRhythm() {
     if (this._rhythm) this._rhythm.clear();
+    if (this._light) this._light.clear();
   }
 
   render(state) {
@@ -404,6 +419,16 @@ export class CourtRenderer {
       scale: this._figScale,
     });
 
+    const cam = state.camera;
+    if (cam) {
+      this.camera.scale.set(cam.zoom);
+      this.camera.position.set(this.width / 2 - cam.x * cam.zoom, this.height / 2 - cam.y * cam.zoom);
+    }
+    if (state.stage) {
+      // Built on first use: the fight court never needs it.
+      if (!this._light) this._light = new CourtLight(this.guideLayer, this.app.stage, this.camera);
+      this._light.update(dt, { ...state.stage, still: prefersReducedMotion() });
+    }
     if (state.rhythm) {
       const you = actors.find((a) => a.human);
       this._rhythm.update(dt, { ...state.rhythm, at: you, still: prefersReducedMotion(), scale: this._figScale });
@@ -611,6 +636,7 @@ export class CourtRenderer {
     this._destroyed = true;
     this._ready = false;
     if (this._fx) { this._fx.destroy(); this._fx = null; }
+    if (this._light) { this._light.destroy(); this._light = null; }
     if (this._rhythm) { this._rhythm.destroy(); this._rhythm = null; }
     if (this._guides) { this._guides.destroy(); this._guides = null; }
     if (this.app && this.app.renderer) {
