@@ -43,7 +43,9 @@ export function useMatchmaking() {
 
   /**
    * Submit the local board and fetch a ghost opponent for this round.
-   * @returns opponent board ({team_name, units: [...]}) or null on failure.
+   * The server also issues the fight's seed, so it can re-run the round later;
+   * an older server sends none and the client picks its own.
+   * @returns {{ board: object, seed: number|null }|null} null on failure
    */
   const submitAndFetchOpponent = async (runId, roundNumber, boardData) => {
     isSearching.value = true;
@@ -54,7 +56,9 @@ export function useMatchmaking() {
         round_number: roundNumber,
         board_data: boardData,
       });
-      return data.opponent_board || null;
+      if (!data.opponent_board) return null;
+      const seed = Number.isInteger(data.seed) && data.seed > 0 && data.seed <= 0xffffffff ? data.seed : null;
+      return { board: data.opponent_board, seed };
     } catch (err) {
       console.warn("Matchmaking: submit-and-fetch failed —", err.message);
       searchError.value = err.message;
@@ -71,12 +75,15 @@ export function useMatchmaking() {
    * margin + overtime let the server scale loss damage with hpLoss()
    * (client/game/economy.js); a server that ignores them applies its own rule,
    * and the client shows whatever HP the server actually took.
-   * seed + ticks name the exact fight (client/game/roundRef.js) so a server
-   * can re-run it with the same engine build and check the result; a server
-   * that doesn't yet ignores them.
-   * @returns {{health, current_round, status}|null}
+   * The server re-runs the fight (seed, the boards it stored, and the scheme
+   * calls sent here) when its rules match rules_version, and then its result
+   * decides HP: the response says verified and the result it scored. A server
+   * that can't verify applies the reported result.
+   * @returns {{health, current_round, status, verified?, result?, margin?}|null}
    */
-  const resolveMatch = async (runId, roundNumber, matchResult, { margin, overtime = false, seed, ticks } = {}) => {
+  const resolveMatch = async (runId, roundNumber, matchResult, {
+    margin, overtime = false, seed, ticks, rulesVersion, offense, coverage,
+  } = {}) => {
     try {
       return await postJSON("/api/bball/match/resolve", {
         run_id: runId,
@@ -86,6 +93,9 @@ export function useMatchmaking() {
         overtime: !!overtime,
         ...(Number.isInteger(seed) ? { seed } : {}),
         ...(Number.isInteger(ticks) ? { ticks } : {}),
+        ...(rulesVersion ? { rules_version: rulesVersion } : {}),
+        ...(offense ? { offense } : {}),
+        ...(coverage ? { coverage } : {}),
       });
     } catch (err) {
       console.warn("Matchmaking: resolve failed —", err.message);
