@@ -43,6 +43,7 @@ export function createCourtBeat({ ensure, getCtx, getMaster, tone, noise, volume
   let step = 0;
   let level = 0;
   let carrying = false;
+  let aura = null; // the signature ruling the court: 'limitless' | 'fastbreak' | 'wall'
   let nodes = null;
 
   function build() {
@@ -82,6 +83,11 @@ export function createCourtBeat({ ensure, getCtx, getMaster, tone, noise, volume
     if (level > 0 && Math.random() < 0.12) noise(t, { dur: 0.012, gain: 0.05, type: 'highpass', freq: 3000, bus: low }); // dust on the record
     for (const [at, f, len] of BASS) if (at === s) tone(t, { freq: f, dur: SIXTEENTH * len, gain: 0.34, type: 'triangle', attack: 0.01, bus: low });
     for (const [at, chord] of STABS) if (at === s) chord.forEach((f) => tone(t, { freq: f, dur: 0.16, gain: 0.07, type: 'sawtooth', bus: top }));
+    // A live signature changes the room: The Wall is a low drone under the
+    // bass, Limitless a shimmer above it, Fast Break doubles the hats.
+    if (aura === 'wall' && s % 8 === 0) tone(t, { freq: 36.7, dur: SIXTEENTH * 8, gain: 0.5, attack: 0.08, bus: low });
+    if (aura === 'limitless' && s % 4 === 2) tone(t, { freq: s % 8 === 2 ? 1174.7 : 1396.9, dur: 0.3, gain: 0.05, attack: 0.03, bus: low });
+    if (aura === 'fastbreak') noise(t, { dur: 0.025, gain: s % 2 ? 0.09 : 0.05, type: 'highpass', freq: 7000, bus: low });
     if (carrying && s % 2 === 0) {
       tone(t, { freq: 118, to: 58, dur: 0.09, gain: 0.3 });
       noise(t, { dur: 0.025, gain: 0.07, type: 'lowpass', freq: 1500 });
@@ -122,10 +128,21 @@ export function createCourtBeat({ ensure, getCtx, getMaster, tone, noise, volume
       clearInterval(timer);
       timer = null;
       carrying = false;
+      aura = null;
       ramp(nodes.bus.gain, 0.0001, getCtx().currentTime, 0.15);
     },
     get playing() { return !!timer; },
     syncVolume() { if (timer) ramp(nodes.bus.gain, volume(), getCtx().currentTime, 0.1); },
+    setAura(id) { aura = id || null; },
+    /** A player's own phrase, when they call their signature (client/moba/signature.js). */
+    call({ id, notes }, mine = true) {
+      if (!timer) return;
+      const t = this.snap(getCtx().currentTime + 0.005);
+      const type = id === 'wall' ? 'sawtooth' : id === 'fastbreak' ? 'square' : 'triangle';
+      const oct = id === 'wall' ? 0.25 : 1;
+      const gain = (id === 'limitless' ? 0.16 : 0.08) * (mine ? 1 : 0.5);
+      notes.forEach((f, i) => tone(t + i * SIXTEENTH, { freq: f * oct, dur: i === 3 ? 0.5 : 0.16, gain, type }));
+    },
     setCarrying(v) { carrying = !!v; },
     setLevel(l) {
       level = l;

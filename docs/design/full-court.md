@@ -103,6 +103,14 @@ A momentum meter for style, not power. It changes no rule, no odds and no RNG dr
 - **On the floor** (`client/rendering/RhythmFx.js`): a ring under your player (meter solid, pocket dashed), painted words, print-dot bursts, and a hotter ball trail. Reduced motion keeps the information and drops the movement.
 - **Weight:** Full Court now has the fight court's hit-stop on makes, and your timed poses hold on four drawn frames once you're warm.
 
-Not built: gameplay rewards for the meter, a move-to-shot input buffer (both change rules and need `RULES_VERSION` and balance work), camera moves, per-player looks.
+### Flow: early presses, big shots, signatures (rules version 2)
+
+- **Early presses are held for 100 ms** (`INPUT_BUFFER_TICKS`, `client/moba/match.js`). Moves could already be cancelled into a shot or pass at any time; what got eaten was a press a hair too early. A shot, step-back or pass asked for while the ball is on its way, or an ability about to come off cooldown, plays on the first tick it can. The latest press wins. A pass back to the passer is not held, because people click him to call for it. The AI is untouched, and the 200-game sweep is identical to version 1.
+- **The camera** (`client/fx/camera.js`) leans in on your shot while you're cooking, and on any shot in a period's last two seconds. Input is mapped back through it, so you keep control.
+- **The hit** (`client/rendering/CourtLight.js`): printed dots close in while the shot is up; when yours drops, the colors split and the hold is longer.
+- **Signatures** (`client/moba/signature.js`): calling R dims the floor, lights the caller in that signature's color, paints its name and changes the music (The Wall drones, Limitless shimmers, Fast Break doubles the hats). Every player has their own four-note phrase.
+- **Reduced motion** turns off the camera, the dots and the color split.
+
+Not built: gameplay rewards for the meter (a balance decision), and a fish-eye lens (it would bend where taps land).
 
 The names, music and look are our own. Keep it that way: borrow genre ideas, not another game's trick names, characters, songs or lettering.

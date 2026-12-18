@@ -99,6 +99,18 @@ export const FEEL = {
     burstLife: 0.6,           // s of the level-up dots
   },
 
+  // ── Big shots (Full Court; camera.js + CourtLight) ─────────────
+  // Yours while you're cooking, or anyone's that beats the buzzer clock.
+  bigShot: {
+    zoom: 1.28,               // how far the camera leans in
+    ease: 4.5,                // 1/s toward the shot
+    linger: 0.4,              // s it stays after the ball lands
+    hold: 0.16,               // s of hit-stop when yours goes in
+    dots: 0.5,                // opacity of the printed edge
+    split: 7,                 // px the colors part at the hit
+    splitLife: 0.32,          // s for them to close
+  },
+
   // ── Particles (both components) ────────────────────────────────
   particles: {
     maxActive: 140,           // global hard cap per canvas
