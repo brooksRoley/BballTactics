@@ -31,6 +31,7 @@
         <PlanningPhase
           :bench="bench"
           :max-on-court="SANDBOX_COURT_CAP"
+          :sellable="false"
           @update:bench="bench = $event"
           @locked-in="onLockedIn"
         />

@@ -102,4 +102,12 @@ test('the module never touches the run economy', () => {
   assert.ok(!/\b(health|gold|REROLL_COST|goldIncome|rollShop)\b/.test(src.replace(/\/\*[\s\S]*?\*\//g, '')));
 });
 
+test('the sandbox bench has no Sell buttons; the run keeps them', () => {
+  const read = (f) => readFileSync(new URL(`../../components/${f}`, import.meta.url), 'utf8');
+  assert.match(read('Shootaround.vue'), /:sellable="false"/);
+  const planning = read('PlanningPhase.vue');
+  assert.match(planning, /<button v-if="sellable"\s+type="button"\s+class="sell-btn"/);
+  assert.match(planning, /sellable: \{ type: Boolean, default: true \}/);
+});
+
 console.log(`${passed} passed`);
