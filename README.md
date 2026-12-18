@@ -137,7 +137,9 @@ g++ -std=c++17 -Iinclude -o test_runner test_engine.cpp \
 ### Compile to Wasm
 ```bash
 mkdir -p build && cd build
-emcmake cmake ..
+# Release matters: engine.wasm is hashed into the rules version, and only a
+# Release build reproduces the committed bytes.
+emcmake cmake -DCMAKE_BUILD_TYPE=Release ..
 emmake make
 # Outputs: public/engine.js + public/engine.wasm
 ```
