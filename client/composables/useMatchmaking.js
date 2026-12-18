@@ -71,9 +71,12 @@ export function useMatchmaking() {
    * margin + overtime let the server scale loss damage with hpLoss()
    * (client/game/economy.js); a server that ignores them applies its own rule,
    * and the client shows whatever HP the server actually took.
+   * seed + ticks name the exact fight (client/game/roundRef.js) so a server
+   * can re-run it with the same engine build and check the result; a server
+   * that doesn't yet ignores them.
    * @returns {{health, current_round, status}|null}
    */
-  const resolveMatch = async (runId, roundNumber, matchResult, { margin, overtime = false } = {}) => {
+  const resolveMatch = async (runId, roundNumber, matchResult, { margin, overtime = false, seed, ticks } = {}) => {
     try {
       return await postJSON("/api/bball/match/resolve", {
         run_id: runId,
@@ -81,6 +84,8 @@ export function useMatchmaking() {
         result: matchResult,
         ...(Number.isFinite(margin) ? { margin } : {}),
         overtime: !!overtime,
+        ...(Number.isInteger(seed) ? { seed } : {}),
+        ...(Number.isInteger(ticks) ? { ticks } : {}),
       });
     } catch (err) {
       console.warn("Matchmaking: resolve failed —", err.message);

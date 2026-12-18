@@ -248,6 +248,7 @@
         :home-multiplier="homeMatchup ? homeMatchup.offenseMultiplier : 1"
         :away-multiplier="awayMatchup ? awayMatchup.offenseMultiplier : 1"
         :coverage="myCoverage"
+        :seed="roundSeed"
         :round-stats="roundStats"
         @fight-started="tutorial.onFightStarted"
         @sim-complete="onSimComplete"
@@ -363,6 +364,7 @@ import {
 import { roundSummary } from './game/roundSummary.js';
 import { computeSynergies } from './game/synergies.js';
 import { createRunTracker, sendGameEvent } from './game/telemetry.js';
+import { randomSeed } from './game/roundRef.js';
 import { listSchemes, roundMatchups, suggestCoverage, gradeRead, schemes } from './game/tactics.js';
 
 // ── core state ──────────────────────────────────────────────────────────────
@@ -385,6 +387,9 @@ const courtMirror = ref([]);    // live read-only mirror of PlanningPhase's cour
 const tipoffZoom = ref(false);
 const roundStats = ref({ playerScoring: [], events: [] });
 const lastResult = ref('');
+// The fight's RNG seed. With it, the engine build and the two boards, a round
+// replays exactly (client/game/roundRef.js); it is reported with the result.
+const roundSeed = ref(1);
 const lastScore = ref({ home: 0, away: 0 });
 const lastOvertime = ref(false);
 const lastDamage = ref(0);      // HP actually taken this round (server's number when online)
@@ -689,6 +694,7 @@ const onLockedIn = async (lineup) => {
   if (!board) board = localGhostBoard();
 
   opponentBoard.value = board;
+  roundSeed.value = randomSeed();
   theirUnits.value = normalizeGhostUnits(board);
   opponentName.value = board.team_name || 'Ghost Team';
   const ghostCall = ghostSchemes(board, theirUnits.value);
@@ -773,6 +779,9 @@ const syncEngineForRound = (homeMult, awayMult) => {
     eng.SetAwayTeamJSON(JSON.stringify({ units: scaledAway }));
   }
 
+  // Seed before StartRound (the jump ball is the first draw) so the fight
+  // is a pure function of seed + boards. Older engine builds lack SetSeed.
+  if (typeof eng.SetSeed === 'function') eng.SetSeed(roundSeed.value);
   eng.StartRound();
 };
 
@@ -833,7 +842,12 @@ const onSimComplete = async (result) => {
   const margin = typeof result === 'object' ? lastScore.value.away - lastScore.value.home : undefined;
   const hpBefore = health.value;
   const res = runId.value
-    ? await resolveMatch(runId.value, round.value, outcome, { margin, overtime: lastOvertime.value })
+    ? await resolveMatch(runId.value, round.value, outcome, {
+        margin,
+        overtime: lastOvertime.value,
+        seed: typeof result === 'object' ? result.seed : undefined,
+        ticks: typeof result === 'object' ? result.ticks : undefined,
+      })
     : null;
   if (res && typeof res.health === 'number') {
     health.value = Math.max(0, res.health);

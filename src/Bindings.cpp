@@ -12,6 +12,7 @@ EMSCRIPTEN_BINDINGS(bball_tactics) {
         .function("TickSimulation", &GameManager::TickSimulation)
         .function("GetGameStateJSON", &GameManager::GetGameStateJSON)
         .function("StartRound", &GameManager::StartRound)
+        .function("SetSeed", &GameManager::SetSeed)
         .function("LoadRosterJSON", &GameManager::LoadRosterJSON)
         .function("SetPlayerCoordinates", &GameManager::SetPlayerCoordinates)
         .function("RemovePlayer", &GameManager::RemovePlayer)
