@@ -83,8 +83,8 @@ export function summarizeScrimmage(result, lineup = []) {
   const away = Number(r.awayScore) || 0;
   const outcome = r.outcome === 'win' || home > away ? 'win' : 'loss';
   const margin = Math.abs(home - away);
-  // Only scorers we can match to a player on your court are shown: the backup
-  // ref's score attribution can name a placeholder id, and a wrong name teaches wrong.
+  // Only scorers we can match to a player on your court are shown: a basket with
+  // no known scorer is credited to a placeholder name, and a wrong name teaches wrong.
   const names = new Set((lineup || []).map((u) => u.name));
   const scorers = (Array.isArray(r.playerScoring) ? r.playerScoring : [])
     .filter((s) => s && names.has(s.name))
