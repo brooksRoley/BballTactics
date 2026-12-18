@@ -25,6 +25,7 @@ import { FEEL, prefersReducedMotion, easeOutCubic, dribbleHeight, squashScale, b
 import { CourtFx } from './CourtFx.js';
 import { PlayerFigure } from './PlayerFigure.js';
 import { CourtGuides } from './CourtGuides.js';
+import { RhythmFx } from './RhythmFx.js';
 
 const COURT_W = 800;
 const COURT_H = 400;
@@ -173,6 +174,8 @@ export class CourtRenderer {
 
     // Your ring, move marker, line to your man, zones, aim, ability effects.
     this._guides = new CourtGuides(this.guideLayer, this.overLayer);
+    // Full Court's rhythm ring and floor words. Idle unless frames carry `rhythm`.
+    this._rhythm = new RhythmFx(this.guideLayer);
 
     this._ready = true;
   }
@@ -335,6 +338,18 @@ export class CourtRenderer {
     }
   }
 
+  /** Paint a rhythm word on the floor, with a burst of dots on a level-up. */
+  rhythmSay(text, at, level, burst = false) {
+    if (!this._ready || this._destroyed || !at) return;
+    const color = FEEL.rhythm.colors[level];
+    this._rhythm.say(text, at, color);
+    if (burst) this._rhythm.burst(at, color);
+  }
+
+  clearRhythm() {
+    if (this._rhythm) this._rhythm.clear();
+  }
+
   render(state) {
     if (!this._ready || this._destroyed) return;
     this._frame = (this._frame || 0) + 1;
@@ -388,6 +403,13 @@ export class CourtRenderer {
       still: prefersReducedMotion(),
       scale: this._figScale,
     });
+
+    if (state.rhythm) {
+      const you = actors.find((a) => a.human);
+      this._rhythm.update(dt, { ...state.rhythm, at: you, still: prefersReducedMotion(), scale: this._figScale });
+    }
+    this._heat = state.rhythm && state.rhythm.yourShot ? state.rhythm.level : 0;
+    this._beat = state.rhythm ? state.rhythm.beat : null;
 
     // --- Coverage preview (prefight only) ---
     this._drawCoverage(state.coverage);
@@ -458,7 +480,7 @@ export class CourtRenderer {
       const hand = holder._fig.handWorld();
       gx = hand.x;
       gy = hand.y + 2;
-      h = still ? cfg.dribbleAmp : dribbleHeight(now, cfg);
+      h = still ? cfg.dribbleAmp : this._beat != null ? cfg.dribbleAmp * Math.sin(this._beat * Math.PI) : dribbleHeight(now, cfg);
       this._ballTrail.length = 0; // never streak from the last shot to the hands
     } else {
       gx = ball.x + 6;
@@ -541,12 +563,14 @@ export class CourtRenderer {
     }
     if (hist.length < 2) return;
 
-    const [r, gg, b] = cfg.trailColor;
+    const heat = this._heat || 0;
+    const [r, gg, b] = heat ? FEEL.rhythm.trail[heat] : cfg.trailColor;
+    const width = cfg.trailWidth * FEEL.rhythm.trailWidth[heat];
     const color = (r << 16) | (gg << 8) | b;
     for (let i = 1; i < hist.length; i++) {
       const f = i / (hist.length - 1); // 0 = oldest, 1 = newest
       trail.moveTo(hist[i - 1].x, hist[i - 1].y).lineTo(hist[i].x, hist[i].y)
-        .stroke({ width: Math.max(1, cfg.trailWidth * f), color, alpha: 0.08 + 0.4 * f, cap: 'round' });
+        .stroke({ width: Math.max(1, width * f), color, alpha: 0.08 + 0.4 * f, cap: 'round' });
     }
   }
 
@@ -587,6 +611,7 @@ export class CourtRenderer {
     this._destroyed = true;
     this._ready = false;
     if (this._fx) { this._fx.destroy(); this._fx = null; }
+    if (this._rhythm) { this._rhythm.destroy(); this._rhythm = null; }
     if (this._guides) { this._guides.destroy(); this._guides = null; }
     if (this.app && this.app.renderer) {
       try {

@@ -91,3 +91,18 @@ abandoned before the fourth quarter is the clearest sign something is wrong.
 
 The mode borrows League's structure, not its property: no Riot names, champions, terms of art
 that are trademarks, or art. Player names come from the existing Hardwood roster.
+
+## Rhythm (2026-12-18)
+
+A momentum meter for style, not power. It changes no rule, no odds and no RNG draw (`client/moba/rhythm.js`), so replays and goldens are unaffected.
+
+- **Ride and bank.** A move with the ball puts points in your pocket; mixing moves is worth more than repeating one. Score to bank them, miss and they're gone, get stripped and you lose meter too.
+- **Three levels:** cold, warm (35), cooking (80).
+- **Music follows the level** (`client/audio/courtBeat.js`): an original synthesized 92 BPM loop. Cold is drums and bass behind a low-pass; warm opens the filter; cooking adds chord stabs and claps. A cooking player's shot cuts the music until it lands; losing the ball muffles it for 1.5 s.
+- **On the beat.** Your dribble, sound and picture, runs on the music's eighth notes. Other court sounds wait for the grid only when it is at most 45 ms away.
+- **On the floor** (`client/rendering/RhythmFx.js`): a ring under your player (meter solid, pocket dashed), painted words, print-dot bursts, and a hotter ball trail. Reduced motion keeps the information and drops the movement.
+- **Weight:** Full Court now has the fight court's hit-stop on makes, and your timed poses hold on four drawn frames once you're warm.
+
+Not built: gameplay rewards for the meter, a move-to-shot input buffer (both change rules and need `RULES_VERSION` and balance work), camera moves, per-player looks.
+
+The names, music and look are our own. Keep it that way: borrow genre ideas, not another game's trick names, characters, songs or lettering.
