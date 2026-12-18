@@ -80,7 +80,8 @@
           </span>
           <!-- Sell sits at the card's edge and needs two presses within
                SELL_CONFIRM_MS (first press: "Sell? NG"). -->
-          <button type="button"
+          <button v-if="sellable"
+                  type="button"
                   class="sell-btn"
                   :class="{ armed: sellArmedId === player.id }"
                   :aria-label="sellText(player).aria"
@@ -135,7 +136,9 @@ export default {
   props: {
     engine: { type: Object, default: null },
     bench: { type: Array, default: () => [] },
-    maxOnCourt: { type: Number, default: 5 }
+    maxOnCourt: { type: Number, default: 5 },
+    // Off where there is no gold to sell for (Shootaround)
+    sellable: { type: Boolean, default: true }
   },
   emits: ['locked-in', 'update:bench', 'update:court', 'sell-player', 'player-placed'],
   setup(props, { emit }) {
