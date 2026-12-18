@@ -242,7 +242,7 @@
       <!-- Sim -->
       <CourtCanvas
         v-if="phase === 'sim'"
-        :engine="engine"
+        :engine="fightEngine"
         :court-lineup="courtLineup"
         :opponent-units="theirUnits"
         :home-multiplier="homeMatchup ? homeMatchup.offenseMultiplier : 1"
@@ -262,7 +262,9 @@
           <div class="result-score">
             {{ lastScore.home }} - {{ lastScore.away }}<span v-if="lastOvertime" class="result-ot">OT</span>
           </div>
-          <p v-if="lastResult === 'loss'" class="result-damage">
+          <!-- The server re-ran the round and scored it differently: its call stands. -->
+          <p v-if="replayNote" class="result-replay">{{ replayNote }}</p>
+          <p v-if="lastResult === 'loss' || lastDamage > 0" class="result-damage">
             -{{ lastDamage }} HP <span class="result-hp-left">· {{ health }} left</span>
           </p>
           <p v-else class="result-safe">No damage taken</p>
@@ -357,7 +359,7 @@ import { useShop } from './composables/useShop.js';
 import { useMatchmaking, API_BASE } from './composables/useMatchmaking.js';
 import { useTutorial } from './composables/useTutorial.js';
 import {
-  REROLL_COST, BENCH_CAP, MAX_ROUNDS, STAT_CAP,
+  REROLL_COST, BENCH_CAP, MAX_ROUNDS,
   shopOdds, teamSizeCap, goldIncome, makeUnit, rollShop,
   hpLoss, MIN_LOSS_DAMAGE, MAX_LOSS_DAMAGE,
 } from './game/economy.js';
@@ -365,7 +367,9 @@ import { roundSummary } from './game/roundSummary.js';
 import { computeSynergies } from './game/synergies.js';
 import { createRunTracker, sendGameEvent } from './game/telemetry.js';
 import { randomSeed } from './game/roundRef.js';
-import { listSchemes, roundMatchups, suggestCoverage, gradeRead, schemes } from './game/tactics.js';
+import { listSchemes, suggestCoverage, gradeRead } from './game/tactics.js';
+import { normalizeGhostUnits, ghostSchemes, buildFight, loadFight } from './game/fightSetup.js';
+import { RULES_VERSION } from './game/rulesVersion.js';
 
 // ── core state ──────────────────────────────────────────────────────────────
 const loading = ref(true);
@@ -380,6 +384,11 @@ const losses = ref(0);
 const streakType = ref(null);   // 'win' | 'loss' | null
 const streakCount = ref(0);
 const engine = ref(null);
+// Each fight runs on its own fresh GameManager: a reused one carries state from
+// earlier rounds (cooldowns, synergy bookkeeping) and plays the same seed and
+// boards differently, so neither replays nor the server's re-run would match.
+let wasmModule = null;
+const fightEngine = ref(null);
 // PlanningPhase (and CourtCanvas as a fallback) reach the WASM engine via inject.
 provide('engine', engine);
 const courtLineup = ref([]);
@@ -393,6 +402,7 @@ const roundSeed = ref(1);
 const lastScore = ref({ home: 0, away: 0 });
 const lastOvertime = ref(false);
 const lastDamage = ref(0);      // HP actually taken this round (server's number when online)
+const replayNote = ref('');     // set when the server's re-run scored the round differently
 const lastSummary = ref('');    // one sentence of why (client/game/roundSummary.js)
 const resultDetailsOpen = ref(false);
 const runEpoch = ref(0);        // bumped on reset to remount PlanningPhase
@@ -510,7 +520,7 @@ const initWasm = async () => {
     engineFailed.value = true;
   } else {
     try {
-      const wasmModule = await Module();
+      wasmModule = await Module();
       // markRaw: the embind GameManager keeps internal pointer bookkeeping
       // ($$.ptrType.registeredClass) that embind compares by object identity.
       // Storing it in a reactive ref wraps those internals in a Proxy, so the
@@ -593,50 +603,8 @@ const onBenchUpdate = (newBench) => {
   if (merged) showCombineToast(merged);
 };
 
-// ── ghost helpers ───────────────────────────────────────────────────────────
-// Bench-hero tags live only in the roster (the server rebuilds ghost units
-// from it and drops extra fields), so both teams look them up by rosterId.
-const benchHeroOf = (rosterId) => {
-  const p = rosterRef.value.find(r => r.id === rosterId);
-  return p && p.role === 'bench_hero' ? p : null;
-};
-
-const normalizeGhostUnits = (board) => {
-  const units = Array.isArray(board?.units) ? board.units : [];
-  return units.map((u, i) => ({
-    id: typeof u.id === 'number' ? u.id : 900 + i,
-    rosterId: u.rosterId ?? null,
-    name: u.name || `Ghost ${i + 1}`,
-    cost: u.cost ?? 1,
-    star: u.star ?? 1,
-    courtX: u.courtX ?? u.x ?? 2,
-    courtY: u.courtY ?? u.y ?? 2,
-    stats: {
-      shooting: u.stats?.shooting ?? 45,
-      speed: u.stats?.speed ?? 45,
-      defense: u.stats?.defense ?? 45,
-    },
-  }));
-};
-
-/** Deterministic scheme fallback for ghosts that predate scheme submission. */
-const ghostSchemes = (board, units) => {
-  if (board?.offense && board?.coverage) {
-    const validOff = schemeList.offenses.some(o => o.id === board.offense);
-    const validCov = schemeList.coverages.some(c => c.id === board.coverage);
-    if (validOff && validCov) return { offense: board.offense, coverage: board.coverage };
-  }
-  let ghostId = 0;
-  for (const u of units) {
-    ghostId += typeof u.id === 'number'
-      ? u.id
-      : String(u.name || '').split('').reduce((s, ch) => s + ch.charCodeAt(0), 0);
-  }
-  return {
-    offense: schemes.offenses[ghostId % schemes.offenses.length].id,
-    coverage: schemes.coverages[ghostId % schemes.coverages.length].id,
-  };
-};
+// Ghost helpers (normalizeGhostUnits, ghostSchemes) and the fight itself
+// live in client/game/fightSetup.js, shared with the server's re-run.
 
 /** Offline fallback opponent scaled to the current round. */
 const localGhostBoard = () => {
@@ -687,14 +655,17 @@ const onLockedIn = async (lineup) => {
   };
 
   let board = null;
+  let serverSeed = null;
   if (runId.value) {
-    board = await submitAndFetchOpponent(runId.value, round.value, boardData);
+    const fetched = await submitAndFetchOpponent(runId.value, round.value, boardData);
+    if (fetched) ({ board, seed: serverSeed } = fetched);
   }
   offlineGhost.value = !board;
   if (!board) board = localGhostBoard();
 
   opponentBoard.value = board;
-  roundSeed.value = randomSeed();
+  // The server issues the seed so it can re-run the round; offline, pick one.
+  roundSeed.value = serverSeed ?? randomSeed();
   theirUnits.value = normalizeGhostUnits(board);
   opponentName.value = board.team_name || 'Ghost Team';
   const ghostCall = ghostSchemes(board, theirUnits.value);
@@ -709,15 +680,20 @@ const onLockedIn = async (lineup) => {
 const startBattle = () => {
   // Resolve the tactical matchup from both points of view. myCoverage is the
   // call from the scouting report; it sets the ghost's shooting multiplier.
-  const { home, away } = roundMatchups({
-    myOffense: myOffense.value, myCoverage: myCoverage.value,
-    theirOffense: theirOffense.value, theirCoverage: theirCoverage.value,
-    myUnits: courtLineup.value, theirUnits: theirUnits.value,
+  // The whole fight is built by client/game/fightSetup.js, the same code the
+  // server uses to re-run the round.
+  const fight = buildFight({
+    homeUnits: courtLineup.value,
+    opponentBoard: opponentBoard.value,
+    myOffense: myOffense.value,
+    myCoverage: myCoverage.value,
+    roster: rosterRef.value,
+    seed: roundSeed.value,
   });
-  homeMatchup.value = home;
-  awayMatchup.value = away;
+  homeMatchup.value = fight.matchups.home;
+  awayMatchup.value = fight.matchups.away;
 
-  syncEngineForRound(homeMatchup.value.offenseMultiplier, awayMatchup.value.offenseMultiplier);
+  syncEngineForRound(fight);
 
   sfx.play('whistle');
   sfx.play('crowd', { intensity: 0.35 });
@@ -727,62 +703,17 @@ const startBattle = () => {
   setTimeout(() => { phase.value = 'sim'; }, 1800);
 };
 
-// All engine state is rebuilt from scratch every round: pristine stats (no
-// buff accumulation across StartRound calls), tactics multipliers baked into
-// shooting, and the ghost board loaded as the real away team.
-const engineUids = new Set();
-const syncEngineForRound = (homeMult, awayMult) => {
-  const eng = engine.value;
+// Every fight starts on a fresh engine with the fight built by fightSetup.js:
+// pristine stats, tactics multipliers baked into shooting, the ghost board as
+// the real away team, and the round's seed.
+const syncEngineForRound = (fight) => {
   // No engine: CourtCanvas receives the same multipliers + ghost board as
   // props and runs the JS backup ref with them instead.
-  if (!eng) return;
-
-  const hasNewBindings =
-    typeof eng.SpawnUnit === 'function' && typeof eng.SetAwayTeamJSON === 'function';
-
-  for (const uid of engineUids) eng.RemovePlayer(uid);
-  engineUids.clear();
-
-  // Engine ids are lineup slots, not roster ids: two unmerged copies of the
-  // same player share a roster id and would overwrite each other in-engine.
-  courtLineup.value.forEach((u, slot) => {
-    const eid = slot + 1;
-    const shooting = Math.min(STAT_CAP, Math.round(u.stats.shooting * homeMult));
-    if (hasNewBindings) {
-      eng.SpawnUnit(eid, u.name, u.team || '', u.stats.speed, shooting, u.stats.defense);
-    } else {
-      eng.SpawnPlayer(eid, u.name, u.stats.speed, shooting);
-    }
-    eng.SetPlayerCoordinates(eid, u.courtX, u.courtY, u.courtX, u.courtY);
-    const hero = benchHeroOf(u.rosterId);
-    if (hero && typeof eng.SetBenchHero === 'function') {
-      eng.SetBenchHero(eid, hero.ppg_mean ?? 0, hero.ppg_stddev ?? 0);
-    }
-    engineUids.add(eid);
-  });
-
-  if (hasNewBindings) {
-    const scaledAway = theirUnits.value.map(g => {
-      const hero = benchHeroOf(g.rosterId);
-      return {
-        id: g.id,
-        name: g.name,
-        x: g.courtX,
-        y: g.courtY,
-        stats: {
-          ...g.stats,
-          shooting: Math.min(STAT_CAP, Math.round(g.stats.shooting * awayMult)),
-        },
-        ...(hero ? { role: 'bench_hero', ppg_mean: hero.ppg_mean, ppg_stddev: hero.ppg_stddev } : {}),
-      };
-    });
-    eng.SetAwayTeamJSON(JSON.stringify({ units: scaledAway }));
-  }
-
-  // Seed before StartRound (the jump ball is the first draw) so the fight
-  // is a pure function of seed + boards. Older engine builds lack SetSeed.
-  if (typeof eng.SetSeed === 'function') eng.SetSeed(roundSeed.value);
-  eng.StartRound();
+  if (!wasmModule) return;
+  if (fightEngine.value) fightEngine.value.delete();
+  const gm = new wasmModule.GameManager();
+  loadFight(gm, fight);
+  fightEngine.value = markRaw(gm);
 };
 
 const onSimComplete = async (result) => {
@@ -847,8 +778,19 @@ const onSimComplete = async (result) => {
         overtime: lastOvertime.value,
         seed: typeof result === 'object' ? result.seed : undefined,
         ticks: typeof result === 'object' ? result.ticks : undefined,
+        rulesVersion: RULES_VERSION,
+        offense: myOffense.value,
+        coverage: myCoverage.value,
       })
     : null;
+  // The server re-runs the round when it can; if its replay disagrees with the
+  // fight on screen (it shouldn't: same seed, same rules), its result decides HP.
+  replayNote.value = res && res.verified === true && res.result && res.result !== outcome
+    ? `The league's replay scored this round a ${res.result}.`
+    : '';
+  if (res && res.verified === true && res.result && res.result !== outcome) {
+    console.warn('Round re-run disagreed with the client fight', { client: outcome, server: res.result, seed: roundSeed.value, rules: RULES_VERSION });
+  }
   if (res && typeof res.health === 'number') {
     health.value = Math.max(0, res.health);
     runStatus.value = res.status;
@@ -889,6 +831,7 @@ const resetGame = () => {
   lastGrade.value = null;
   lastSummary.value = '';
   lastDamage.value = 0;
+  replayNote.value = '';
   lastOvertime.value = false;
   filmRoom.value = [];
   courtLineup.value = [];
@@ -1398,6 +1341,7 @@ body {
 .result-card.win .result-score { color: #27ae60; }
 .result-card.loss .result-score { color: #d9534f; }
 .result-damage { color: #d9534f; font-weight: bold; }
+.result-replay { color: #f1c40f; font-size: 0.9rem; margin: 4px 0; }
 .result-safe { color: #27ae60; }
 
 .grade-panel {

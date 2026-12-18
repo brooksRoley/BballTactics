@@ -85,7 +85,8 @@ test('coverage is picked in exactly one place', () => {
   assert.ok(!/enforce/i.test(canvas), 'no "the ref doesn\'t enforce it" copy');
   assert.ok(!/selectScheme|coverage-btn/.test(canvas), 'no second picker in the pre-fight panel');
   assert.match(app, /:coverage="myCoverage"/, 'the pre-fight panel shows the scouting call');
-  assert.match(app, /roundMatchups\(\{[\s\S]*?myCoverage: myCoverage\.value/, 'startBattle passes the call to the sim');
+  assert.match(app, /buildFight\(\{[\s\S]*?myCoverage: myCoverage\.value/, 'startBattle passes the call to the fight');
+  assert.match(src('game/fightSetup.js'), /roundMatchups\(\{[\s\S]*?myCoverage,/, 'the fight resolves the matchup with it');
 });
 
 console.log(`\n${passed} passed`);
