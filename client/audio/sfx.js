@@ -15,6 +15,8 @@
  * every call returns quietly and the game plays on without sound.
  */
 
+import { createCourtBeat } from './courtBeat.js';
+
 const PREFS_KEY = 'hardwood_sound';
 
 /** Sound starts off on the embedded site build and on everywhere else. */
@@ -206,6 +208,11 @@ const music = (() => {
   };
 })();
 
+// ── the Full Court beat (courtBeat.js) ──────────────────────────────────────
+const court = createCourtBeat({
+  ensure, getCtx: () => ctx, getMaster: () => master, tone, noise, volume: () => Math.max(0.0001, prefs.music * 0.5),
+});
+
 // ── public API ──────────────────────────────────────────────────────────────
 export const sfx = {
   /** Call from a click or keypress: creates/resumes the AudioContext. */
@@ -217,7 +224,7 @@ export const sfx = {
   play(name, opts) {
     const make = SOUNDS[name];
     if (!make || prefs.muted || !ensure() || ctx.state !== 'running') return false;
-    try { make(ctx.currentTime + 0.005, opts); return true; } catch { return false; }
+    try { make(court.snap(ctx.currentTime + 0.005), opts); return true; } catch { return false; }
   },
   /** One sound per game-feel event from game/events.js. */
   forEvent(e) {
@@ -243,7 +250,9 @@ export const sfx = {
     savePrefs(prefs);
     if (!ctx) return;
     musicBus.gain.setTargetAtTime(prefs.music * 0.35, ctx.currentTime, 0.1);
+    court.syncVolume();
     if (prefs.music <= 0) music.stop();
   },
   music,
+  court,
 };

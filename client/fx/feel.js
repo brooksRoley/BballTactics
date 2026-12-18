@@ -87,6 +87,18 @@ export const FEEL = {
     awayColor: 0x9ddcee,
   },
 
+  // ── Rhythm (Full Court; RhythmFx + the ball trail) ─────────────
+  rhythm: {
+    ringRadius: 27,           // px, floor ring under your player
+    pulse: 2.5,               // px the ring breathes per level, on the beat
+    colors: [0xb9a48a, 0xf2a03d, 0xff5a36], // cold, warm, cooking
+    trail: [[255, 176, 64], [255, 138, 44], [255, 74, 48]], // your shot's trail, by level
+    trailWidth: [1, 1.4, 1.9],
+    wordLife: 1.15,           // s a painted word stays on the floor
+    maxWords: 3,
+    burstLife: 0.6,           // s of the level-up dots
+  },
+
   // ── Particles (both components) ────────────────────────────────
   particles: {
     maxActive: 140,           // global hard cap per canvas

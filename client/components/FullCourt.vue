@@ -115,6 +115,7 @@
           <div class="fc-stamina" :aria-label="'Stamina ' + Math.round(me.stamina)">
             <span :style="{ width: me.stamina + '%' }"></span>
           </div>
+          <div class="fc-rhythm" :class="'lv' + rhythm.level" title="Moves with the ball go in your pocket. Score to bank them; get stripped and they're gone. It changes the music and the look, not your shot.">Rhythm: <b>{{ RHYTHM.names[rhythm.level] }}</b><span v-if="rhythm.riding"> · {{ rhythm.riding }} riding</span></div>
           <div class="fc-shotline" v-if="me.hasBall && me.shot">{{ shotDetail }}</div>
           <div class="fc-shotline" v-else-if="me.onDefense && me.man">Your man: {{ me.man.name }}<template v-if="me.man.hasBall"> (has the ball)</template></div>
           <div class="fc-shotline" v-else>{{ me.open ? 'You are open' : 'Covered: move to get open' }}</div>
@@ -158,6 +159,7 @@
       <div class="fc-final-card">
         <p class="fc-kicker">{{ won ? 'Win' : 'Loss' }}</p>
         <h2 id="fc-final-title" class="fc-title">{{ hud.homeScore }} to {{ hud.awayScore }}</h2>
+        <p class="fc-line">Rhythm: {{ rhythm.banked }} banked, best run {{ rhythm.best }}.</p>
         <div class="fc-box-wrap" v-for="side in ['home', 'away']" :key="side">
           <h3>{{ side === 'home' ? 'Your team' : 'Them' }}</h3>
           <table class="fc-box">
@@ -185,6 +187,8 @@ import { CourtRenderer } from '../rendering/CourtRenderer.js';
 import { sfx } from '../audio/sfx.js';
 import { buildKit, SIGNATURES, signatureStat, SLOTS } from '../moba/kits.js';
 import { createMatch, boxScore, COURT_W, COURT_H } from '../moba/match.js';
+import { startRhythm, onRhythmEvent, onTwos, RHYTHM } from '../moba/rhythm.js';
+import { hitStopFor } from '../fx/feel.js';
 import { HINT_STEPS, startHints, advanceHints, hintsSeen, markHintsSeen, hintText, controlsLine, forTouch } from '../moba/onboarding.js';
 
 defineEmits(['exit']);
@@ -255,6 +259,10 @@ const shotDetail = computed(() => {
 // The shot tag rides just above your player, in court percentages so it
 // scales with the stage and stays readable at phone width.
 const tagStyle = computed(() => ({ left: `${(humanAt.value.x / COURT_W) * 100}%`, top: `${(humanAt.value.y / COURT_H) * 100}%` }));
+
+const rhythm = ref(startRhythm());
+let yourShot = false; // the ball was last in your hands: the trail runs hot
+let holdUntil = 0;    // ms: the match waits out a hit-stop
 
 let match = null;
 let renderer = null;
@@ -341,12 +349,19 @@ async function tipOff() {
     renderer = new CourtRenderer(pixiEl.value, { width: COURT_W, height: COURT_H });
     await renderer.ready;
   }
+  rhythm.value = startRhythm();
+  yourShot = false;
+  holdUntil = 0;
+  renderer.clearRhythm();
+  sfx.music.stop();
   sfx.play('whistle');
   pixiEl.value && pixiEl.value.focus();
   touchAim = null;
   steering = null;
   if (import.meta.env.DEV) window.__fullCourt = match; // dev only: screenshot and e2e scripts read state
   startLoop();
+  sfx.court.start(); // after startLoop(), which stops any match already running
+  sfx.court.setLevel(0);
 }
 
 function toPick() {
@@ -360,10 +375,17 @@ function startLoop() {
   const frame = (now) => {
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
-    if (!paused.value) match.step(dt);
+    // A basket lands like a hit: the match waits a beat. Ticks are untouched,
+    // so a replay is the same.
+    if (!paused.value && now >= holdUntil) match.step(dt);
     const v = match.view();
+    const you = v.players.find((p) => p.isHuman);
+    const holding = v.hud.human.hasBall && v.hud.phase === 'live';
+    if (v.ball.isPossessed) yourShot = v.hud.human.hasBall;
+    sfx.court.setCarrying(holding && !paused.value);
+    if (you && you.anim && rhythm.value.level > 0 && you.anim.action !== 'dribble') you.anim.t = onTwos(you.anim.t);
     lastView = v;
-    renderer && renderer.render({ ...v, cursor: aimPoint(), overlay: { ...v.overlay, passLanes: v.hud.passLanes || [] } });
+    renderer && renderer.render({ ...v, cursor: aimPoint(), rhythm: { ...rhythm.value, yourShot, beat: paused.value ? null : sfx.court.bounce() }, overlay: { ...v.overlay, passLanes: v.hud.passLanes || [] } });
     syncHud(v);
     for (const e of match.drainEvents()) onEvent(e);
     if (v.hud.phase === 'final') return finish();
@@ -373,6 +395,7 @@ function startLoop() {
 }
 
 function stopLoop() {
+  sfx.court.stop();
   if (raf) cancelAnimationFrame(raf);
   raf = 0;
 }
@@ -465,8 +488,36 @@ function callout(e) {
   }
 }
 
+// The rhythm meter: music, floor words and the ring follow it (client/moba/rhythm.js).
+function onRhythm(e) {
+  const you = { id: me.value.id, team: 'home', hasBall: me.value.hasBall };
+  if (e.type === 'shot' && e.playerId === you.id && rhythm.value.level === 2) sfx.court.hush();
+  const before = rhythm.value;
+  const { state, cue } = onRhythmEvent(before, e, you);
+  rhythm.value = state;
+  if (!cue) return;
+  if (cue.levelUp || cue.levelDown) sfx.court.setLevel(state.level);
+  const at = humanAt.value;
+  const say = (text, level = state.level) => renderer && renderer.rhythmSay(text, at, level, cue.levelUp);
+  if (cue.type === 'move' && cue.links > 1) say(`${cue.links} IN A ROW`, Math.max(1, state.level));
+  if (cue.type === 'bank') {
+    say(cue.levelUp ? RHYTHM.names[state.level].toUpperCase() : `BANKED +${cue.amount}`, Math.max(1, state.level));
+    if (before.level === 2 && cue.kind === 'score') sfx.court.drop();
+  }
+  if (cue.type === 'miss') {
+    sfx.court.release();
+    if (cue.lost) say(`LOST ${cue.lost}`, 0);
+  }
+  if (cue.type === 'stripped') {
+    sfx.court.fall();
+    say(cue.lost ? `LOST ${cue.lost}` : 'COOLED OFF', 0);
+  }
+}
+
 function onEvent(e) {
   if (renderer && (e.type === 'make' || e.type === 'miss' || e.type === 'steal')) renderer.fx(e);
+  holdUntil = Math.max(holdUntil, performance.now() + hitStopFor(e) * 1000);
+  onRhythm(e);
   callout(e);
   if (e.type === 'shot' && e.playerId === me.value.id) hint({ type: 'shot' });
   if (e.type === 'cast' && e.playerId === me.value.id) hint({ type: 'cast', slot: e.slot });
@@ -601,7 +652,7 @@ function onKey(ev) {
   if (screen.value !== 'play') return;
   if (ev.target && /input|textarea|select/i.test(ev.target.tagName)) return;
   const k = ev.key.toLowerCase();
-  if (k === 'escape') { paused.value = !paused.value; ev.preventDefault(); return; }
+  if (k === 'escape') { paused.value = !paused.value; if (paused.value) sfx.court.stop(); else { sfx.court.start(); sfx.court.setLevel(rhythm.value.level); } ev.preventDefault(); return; }
   if (k === ' ') { send({ type: 'shoot' }); ev.preventDefault(); return; }
   if (k === 's') { send({ type: 'stop' }); return; }
   const slot = k.toUpperCase();
@@ -667,6 +718,10 @@ kbd {
 }
 
 /* Play */
+.fc-rhythm { font-size: 0.8rem; color: #a9b2c2; font-variant-numeric: tabular-nums; }
+.fc-rhythm b { color: #d8c8b0; }
+.fc-rhythm.lv1 b { color: #f2a03d; }
+.fc-rhythm.lv2 b { color: #ff7a5c; }
 .fc-play { display: grid; gap: 10px; }
 .fc-score {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px;
