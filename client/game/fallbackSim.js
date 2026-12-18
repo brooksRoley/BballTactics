@@ -10,7 +10,7 @@
  *
  * step(dt) emits the same state shape as GameManager.GetGameStateJSON():
  *   { players: [{id,name,x,y}], bots: [{id,name,x,y}],
- *     ball: {x,y,z,possessorId,isPossessed}, homeScore, awayScore }
+ *     ball: {x,y,z,possessorId,isPossessed}, homeScore, awayScore, lastScorerId }
  * so CourtCanvas renders, attributes scores, and finishes the round through
  * the exact same code path as the WASM engine.
  *
@@ -110,10 +110,13 @@ export function createFallbackSim({
 
   let homeScore = 0;
   let awayScore = 0;
+  // Who made the latest basket (-1 before the first). A make hands the ball to
+  // the other team on the same tick, so possession can't tell a reader this.
+  let lastScorerId = -1;
 
   const ball = { x: COURT_W / 2, y: COURT_H / 2, z: 0, possessorId: -1, isPossessed: false };
   const poss = { side: 'home', carrier: null, shotDist: 0 }; // active drive
-  let flight = null; // { from, to, t, pts, prob, side } — shot in the air
+  let flight = null; // { from, to, t, pts, prob, side, shooterId } — shot in the air
 
   const teamOf = (side) => (side === 'home' ? home : away);
   const otherSide = (side) => (side === 'home' ? 'away' : 'home');
@@ -165,6 +168,7 @@ export function createFallbackSim({
       pts: rimDist > THREE_POINT_DIST ? 3 : 2,
       prob: shotProbability(carrier, rimDist, contester ? contester.defense : 0, multOf(poss.side)),
       side: poss.side,
+      shooterId: carrier.id,
     };
     ball.possessorId = -1;
     ball.isPossessed = false;
@@ -176,6 +180,7 @@ export function createFallbackSim({
     if (made) {
       if (side === 'home') homeScore += flight.pts;
       else awayScore += flight.pts;
+      lastScorerId = flight.shooterId;
       startPossession(otherSide(side)); // inbound: the other team's ball
     } else {
       // Rebound scramble: a quarter of misses stay with the offense.
@@ -198,6 +203,7 @@ export function createFallbackSim({
     },
     homeScore,
     awayScore,
+    lastScorerId,
   });
 
   const step = (dt) => {
