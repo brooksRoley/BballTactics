@@ -64,6 +64,9 @@ eng.SetAwayTeamJSON(JSON.stringify({
     { id: 902, name: 'Ghost Big', x: 1, y: 3, stats: { shooting: 45, speed: 35, defense: 65 } },
   ],
 }));
+// Seeded: unseeded, about 4% of these 2-on-2 fights go scoreless for 40 s
+// (measured over 500 seeds), which made this test flaky in CI.
+eng.SetSeed(1);
 eng.StartRound();
 
 let state = JSON.parse(eng.GetGameStateJSON());
@@ -124,6 +127,7 @@ test('shots and passes fly; points land on arrival; events match the score', () 
   gm.SetAwayTeamJSON(JSON.stringify({
     units: five.map(([spd, sht, def], i) => ({ id: 100 + i, name: `Away ${i}`, x: (i % 3) + 1, y: (i % 4) + 1, stats: { speed: spd, shooting: sht, defense: def } })),
   }));
+  gm.SetSeed(7);
   gm.StartRound();
   let prev = JSON.parse(gm.GetGameStateJSON());
   const seen = new Set();
