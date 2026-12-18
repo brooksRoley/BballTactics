@@ -106,25 +106,35 @@ test('a built fight replays exactly through the engine', () => {
   assert.equal(a.result, a.homeScore > a.awayScore ? 'win' : 'loss');
 });
 
-test('a reused engine does NOT replay a fight (why every fight gets a fresh one)', () => {
-  // App.vue builds a new GameManager per fight because state leaks across
-  // rounds on a reused one. If this starts passing as equal, the leak is fixed
-  // in the engine; the fresh-engine rule still holds.
-  const specs = [1, 2, 3, 4].map((seed) => ({ ...spec, seed }));
-  const fresh = specs.map(play);
-  const reused = quiet(() => {
-    const gm = new wasm.GameManager();
-    const out = specs.map((s) => {
-      for (const id of [1, 2, 3]) gm.RemovePlayer(id);
-      loadFight(gm, buildFight(s));
-      return playFight(gm);
+test('a reused engine plays every fight exactly like a fresh one', () => {
+  // Nothing from an earlier fight may reach the next. App.vue still builds a
+  // new GameManager per fight, as a second guard. Compares the full state on
+  // every tick, so a drift that leaves the score alone also fails.
+  const trace = (gm, s) => {
+    loadFight(gm, buildFight(s));
+    const states = [];
+    const r = playFight({
+      TickSimulation: (dt) => gm.TickSimulation(dt),
+      GetGameStateJSON: () => { const j = gm.GetGameStateJSON(); states.push(j); return j; },
     });
-    gm.delete();
-    return out;
+    return { ...r, states: states.join('\n') };
+  };
+  quiet(() => {
+    const reused = new wasm.GameManager();
+    for (let seed = 1; seed <= 12; seed++) {
+      // Lineups of 3, 2 and 1, so a smaller one follows a bigger one too
+      const s = { ...spec, seed, homeUnits: homeUnits.slice(0, 3 - (seed % 3)) };
+      const gm = new wasm.GameManager();
+      const fresh = trace(gm, s);
+      gm.delete();
+      for (const id of [1, 2, 3]) reused.RemovePlayer(id);   // loadFight wants an empty roster
+      const again = trace(reused, s);
+      assert.equal(again.homeScore, fresh.homeScore, `seed ${seed}: home score`);
+      assert.equal(again.awayScore, fresh.awayScore, `seed ${seed}: away score`);
+      assert.ok(again.states === fresh.states, `seed ${seed}: a tick differs on the reused engine`);
+    }
+    reused.delete();
   });
-  assert.deepEqual(reused[0], fresh[0], 'the first fight on an engine matches');
-  assert.ok(reused.slice(1).some((r, i) => JSON.stringify(r) !== JSON.stringify(fresh[i + 1])),
-    'later fights on a reused engine diverge');
 });
 
 test('the seed and the coverage call both change the fight', () => {

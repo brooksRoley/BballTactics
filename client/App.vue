@@ -392,9 +392,9 @@ const losses = ref(0);
 const streakType = ref(null);   // 'win' | 'loss' | null
 const streakCount = ref(0);
 const engine = ref(null);
-// Each fight runs on its own fresh GameManager: a reused one carries state from
-// earlier rounds (cooldowns, synergy bookkeeping) and plays the same seed and
-// boards differently, so neither replays nor the server's re-run would match.
+// Each fight runs on its own fresh GameManager, so nothing from an earlier round
+// can reach it: replays and the server's re-run depend on that. The engine also
+// resets itself between fights now; this is the second guard.
 let wasmModule = null;
 const fightEngine = ref(null);
 // PlanningPhase (and CourtCanvas as a fallback) reach the WASM engine via inject.
